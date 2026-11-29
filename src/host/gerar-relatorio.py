@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Gera HTML autocontido com Pandoc e PDF com Firefox em perfil temporário."""
+"""Exporta o relatório Markdown para PDF com os arquivos da demonstração anexos."""
 import base64
 import json
 import os
@@ -9,26 +9,60 @@ import socket
 import subprocess
 import tempfile
 import time
+from zipfile import ZIP_DEFLATED, ZipFile
 
 ROOT = Path(__file__).resolve().parents[2]
-REPORT = ROOT/'logs/relatorio'
+SOURCE = ROOT/'logs/relatorio/relatorio.md'
+OUTPUT = ROOT/'docs/relatorio.pdf'
+
+
+def attach_artifacts(pdf, directory):
+    scripts = directory/'scripts-cardeal.zip'
+    public_files = [
+        'lab.sh', 'VERSION', 'requirements.txt', 'config/lab.env.example',
+        'config/debian-image.json', 'config/email-demo.json', 'topologia/topologia.dot',
+    ]
+    with ZipFile(scripts, 'w', compression=ZIP_DEFLATED) as archive:
+        for name in public_files:
+            archive.write(ROOT/name, name)
+        for folder, extensions in (
+            ('src', {'.sh', '.py', '.lua'}),
+            ('templates', {'.in', '.css'}),
+            ('config/packages', {'.txt'}),
+        ):
+            for path in sorted((ROOT/folder).rglob('*')):
+                if path.is_file() and path.suffix in extensions:
+                    archive.write(path, path.relative_to(ROOT))
+
+    attachments = [ROOT/'wireshark'/f'{name}.pcapng' for name in ('dhcp', 'dns', 'http', 'email')]
+    attachments += [ROOT/'topologia/topologia.svg', scripts]
+    for index, attachment in enumerate(attachments):
+        result = directory/f'com-anexos-{index}.pdf'
+        subprocess.run(['pdfattach', pdf, attachment, result], check=True)
+        pdf = result
+    return pdf
 
 
 def main():
-    subprocess.run(['pandoc', REPORT/'relatorio.md', '--standalone', '--embed-resources', '--toc',
-                    '--metadata', 'title=Cardeal Ltda — Relatório final v1.0.0',
-                    '--css', ROOT/'templates/relatorio/estilo.css', '-o', REPORT/'relatorio.html'], cwd=REPORT, check=True)
+    OUTPUT.parent.mkdir(exist_ok=True)
     temporary = ROOT/'tmp'
     temporary.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='firefox-relatorio-', dir=temporary) as directory:
-        profile = Path(directory)
+        work = Path(directory)
+        html = work/'relatorio.html'
+        subprocess.run(['pandoc', SOURCE, '--standalone', '--embed-resources',
+                        '--metadata', 'lang=pt-BR', '--metadata', 'pagetitle=Projeto de Infraestrutura de uma Empresa',
+                        '--css', ROOT/'templates/relatorio/estilo.css', '-o', html],
+                       cwd=SOURCE.parent, check=True)
+        profile = work/'perfil'
+        profile.mkdir()
         with socket.socket() as probe:
             probe.bind(('127.0.0.1', 0))
             port = probe.getsockname()[1]
         (profile/'user.js').write_text(f'user_pref("marionette.port", {port});\n'
             'user_pref("browser.shell.checkDefaultBrowser", false);\n'
             'user_pref("browser.aboutwelcome.enabled", false);\n')
-        with (REPORT/'exportacao-firefox.log').open('w') as log:
+        with (temporary/'exportacao-firefox.log').open('w') as log:
             process = subprocess.Popen(['firefox', '--headless', '--no-remote', '--marionette', '--profile', profile],
                 stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
             connection = None
@@ -74,15 +108,16 @@ def main():
                         raise RuntimeError(str(response[2]))
                     return response[3]
                 command('WebDriver:NewSession', {'capabilities': {}})
-                command('WebDriver:Navigate', {'url': (REPORT/'relatorio.html').as_uri()})
+                command('WebDriver:Navigate', {'url': html.as_uri()})
                 result = command('WebDriver:Print', {'background': True, 'orientation': 'portrait',
-                    'page': {'width': 21.0, 'height': 29.7}, 'margin': {'top': 1.2, 'bottom': 1.2, 'left': 1.2, 'right': 1.2},
+                    'page': {'width': 21.0, 'height': 29.7}, 'margin': {'top': 3.0, 'bottom': 2.0, 'left': 3.0, 'right': 2.0},
                     'shrinkToFit': True})
                 encoded = result.get('value') if isinstance(result, dict) else result
                 pdf = base64.b64decode(encoded)
                 if not pdf.startswith(b'%PDF-'):
                     raise RuntimeError('Firefox não retornou um PDF válido.')
-                (REPORT/'relatorio.pdf').write_bytes(pdf)
+                rendered = work/'sem-anexos.pdf'
+                rendered.write_bytes(pdf)
                 command('WebDriver:DeleteSession', {})
             finally:
                 if connection:
@@ -90,7 +125,8 @@ def main():
                 if process.poll() is None:
                     os.killpg(process.pid, signal.SIGTERM)
                     process.wait(timeout=15)
-    print('HTML autocontido e PDF gerados em logs/relatorio/.')
+        attach_artifacts(rendered, work).replace(OUTPUT)
+    print('PDF com anexos gerado em docs/relatorio.pdf.')
 
 
 if __name__ == '__main__':

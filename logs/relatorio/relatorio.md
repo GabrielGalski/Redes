@@ -1,230 +1,135 @@
-# Projeto de infraestrutura da Cardeal Ltda
+# Projeto de Infraestrutura de uma Empresa
 
-**Relatório final — v1.0.0**
+Universidade Federal de Pelotas\
+Centro de Desenvolvimento Tecnológico\
+Redes de Computadores\
+Nome: Gabriel Galski Machado
 
-Compilado em 20/11/2026 20:13 (-03). Trabalho de Redes de Computadores, UFPel, conforme o enunciado **Trabalho Infraestrutura.pdf**. As tabelas de quadros e os resultados abaixo foram obtidos nas VMs reais; o laboratório usa dados fictícios da empresa hipotética do enunciado.
+## 1 Objetivo e topologia
 
-## 1. Objetivo e requisitos entregues
+A Cardeal Ltda. precisa de uma rede interna para acessar a página da empresa, compartilhar arquivos e trocar e-mails. Os funcionários também precisam acessar sites externos. O projeto atende a esse cenário com três máquinas virtuais Debian 13 (amd64), executadas no VirtualBox sobre o Ubuntu 26.04 LTS.
 
-Foi implementada uma LAN com endereçamento automático, resolução de nomes, página Web, compartilhamento de arquivos, correio interno e acesso à internet pelo gateway. A solução atende aos serviços e às quatro capturas solicitados no documento. Todos os scripts de criação, configuração, teste e geração desta entrega acompanham o projeto.
+A rede interna `cardeal-lan` funciona como um switch Ethernet virtual. Cliente e servidor trocam dados diretamente nesse segmento. Para acessar a internet, o cliente envia os pacotes ao gateway, que os encaminha pela interface WAN. A figura apresenta a topologia implantada.
 
-| Pedido do enunciado | Implementação e comprovação |
-| --- | --- |
-| DNS `cardeal.local`, incluindo `www` e `mail` | BIND, zonas direta/reversa, A/MX/PTR e consultas UDP/TCP; nomes usados pelas aplicações. |
-| Página Web em servidor estático | Apache em `192.168.50.10`, HTTP 200 de `http://www.cardeal.local/`. |
-| Arquivos pelo protocolo SMB | Samba autenticado, Ana e Bruno, upload/download e SHA-256 coincidente. |
-| E-mail interno `usuario@cardeal.local` | Postfix SMTP e Dovecot IMAP, Ana → Bruno e Bruno → Ana com leitura efetiva. |
-| DHCP, pool, máscara, gateway e DNS | Kea, `.100–.200`, `/24`, gateway `.1`, DNS `.10`; endereços estáticos fora do pool. |
-| Gateway WAN/LAN e saída externa | Debian com duas NICs, encaminhamento IPv4 e NAT; cliente sem NIC NAT própria. |
-| Demonstrar protocolos e rede funcionando | Verificador integrado, logs por função, falhas controladas e recuperação. |
-| Capturas DHCP/DNS/HTTP/e-mail | Quatro arquivos pcapng analisados por TShark/Wireshark, com quadros indicados neste relatório. |
-| Relatório, decisões, dificuldades e scripts | Este documento, README, código, templates, inventários e evidências por versão. |
-| Dicas: VirtualBox, três VMs, Linux e Git | Três convidados Debian 13 em VirtualBox, sobre Ubuntu 26.04, com código e evidências em Git. |
+![Figura 1 — Topologia da infraestrutura Cardeal. Fonte: elaboração própria.](../../topologia/topologia.png){width=106mm}
 
-## 2. Infraestrutura, topologia e máquinas virtuais
+| Máquina | Recursos | Interfaces e função |
+|---|---|---|
+| cardeal-gw | 1 vCPU, 512 MiB de RAM, VDI de 8 GiB | LAN `enp0s8` com `192.168.50.1/24`. WAN `enp0s3` em NAT, com IP observado `10.0.2.15/24`. Distribui endereços e encaminha tráfego externo. |
+| cardeal-srv | 2 vCPU, 1.024 MiB de RAM, VDI de 16 GiB | LAN `enp0s3`, IP fixo `192.168.50.10/24`. Oferece DNS, Web, SMB e correio. |
+| cardeal-cli | 1 vCPU, 512 MiB de RAM, VDI de 8 GiB | LAN `enp0s3`, IP observado `192.168.50.100/24` por DHCP. Representa a estação de trabalho dos funcionários e gera o tráfego dos testes. |
 
-![Topologia da infraestrutura implementada](../../topologia/topologia.png)
+## 2 Endereçamento e acesso entre redes
 
-| VM | Recursos configurados | Interfaces e endereços | Funções |
-| --- | --- | --- | --- |
-| `cardeal-gw` | 1 vCPU, 512 MiB RAM, disco 8 GiB, swap 1 GiB | `enp0s3`: NAT/WAN por DHCP, observado `10.0.2.15/24`; `enp0s8`: LAN `192.168.50.1/24` | Kea DHCP, nftables/NAT, roteamento e salto SSH. |
-| `cardeal-srv` | 2 vCPU, 1.024 MiB RAM, disco 16 GiB, swap 1 GiB | Somente `enp0s3`, LAN estática `192.168.50.10/24` | BIND, Apache, Samba, Postfix e Dovecot. |
-| `cardeal-cli` | 1 vCPU, 512 MiB RAM, disco 8 GiB, swap 1 GiB | Somente `enp0s3`, DHCP observado `192.168.50.100/24` | Cliente dos serviços, testes e captura. |
+A LAN é `192.168.50.0/24`, com máscara `255.255.255.0` e broadcast `192.168.50.255`. O Kea distribui de `192.168.50.100` a `192.168.50.200`, inclusive. A concessão dura 3.600 segundos e informa o gateway `192.168.50.1`, o DNS `192.168.50.10` e o domínio de busca `cardeal.local`. Os IPs fixos do gateway e do servidor ficam fora da faixa dinâmica.
 
-Separar gateway, serviços e cliente permite comprovar DHCP, roteamento e acesso às aplicações a partir de outra máquina. Reunir as aplicações em um servidor mantém três convidados dentro da memória disponível do hospedeiro. A memória foi medida com todos os serviços ativos; os valores e versões estão em `evidencias/v1.0.0/recursos-*.txt`.
+Na WAN virtual `10.0.2.0/24`, o VirtualBox fornece a rota via `10.0.2.2`. O gateway Debian habilita encaminhamento IPv4 e usa nftables para permitir tráfego da LAN para a WAN e as respectivas respostas. O gateway traduz o endereço de origem com masquerade, e o NAT do VirtualBox usa a conexão existente do Ubuntu para sair à internet. O firewall bloqueia novas conexões da WAN para a LAN.
 
-Os arquivos de cada VM ficam em `vms/<nome>/`: `.vbox` descreve o hardware e `disk.vdi` armazena o Debian e seus dados. O catálogo é `vms/.virtualbox/`. Discos, seeds e credenciais privadas são locais e ignorados pelo Git. A imagem oficial Debian 13, build `20261103-2651`, tem URL e SHA-512 fixados em `config/debian-image.json`; o download foi verificado antes de gerar os discos. NoCloud configura os convidados automaticamente.
+Servidor e cliente permanecem apenas na LAN após a preparação. O Ubuntu administra as VMs por SSH em `127.0.0.1:2222`, com redirecionamento local ao gateway e salto SSH para a VM desejada. As comparações antes e depois registraram interfaces, endereços estáveis, rotas IPv4 e configuração de resolução do Ubuntu sem alterações.
 
-## 3. Endereçamento e caminho das conexões
+## 3 Serviços e protocolos
 
-| Item | Configuração |
-| --- | --- |
-| Rede interna VirtualBox | `cardeal-lan` |
-| Sub-rede / máscara | `192.168.50.0/24` / `255.255.255.0` |
-| Pool DHCP inclusivo | `192.168.50.100` a `192.168.50.200` (101 endereços configurados) |
-| Gateway / servidor DNS | `192.168.50.1` / `192.168.50.10` |
-| IPs estáticos fora do pool | Gateway `.1` e servidor `.10` |
-| Domínio e lease | `cardeal.local`, 3.600 segundos |
-| Nomes apontando para `.10` | `ns`, `srv`, `www`, `files` e `mail` |
-| MX | Prioridade 10, `mail.cardeal.local.` |
+A tabela identifica as camadas da aplicação até a rede no cenário observado. Os quadros circulam por Ethernet virtual na LAN. O ARP permite localizar o endereço de enlace do próximo salto. O teste de ping usa ICMP no nível de rede.
 
-O cliente recebe IP, máscara, gateway, DNS e domínio por DHCP. A LAN interna faz a comunicação Ethernet entre as VMs. HTTP, SMB e correio entre cliente e servidor permanecem na mesma sub-rede, sem atravessar o gateway. A saída externa percorre cliente → gateway Debian → NAT VirtualBox → conexão existente do Ubuntu → internet.
+| Serviço | Aplicação | Transporte | Rede |
+|---|---|---|---|
+| Configuração automática | DHCPv4 (Kea) | UDP, servidor 67 e cliente 68 | IPv4 |
+| Resolução de nomes | DNS (BIND 9) | UDP e TCP 53 | IPv4 |
+| Página interna | HTTP/1.1 (Apache) | TCP 80 | IPv4 |
+| Arquivos | SMB2/SMB3 (Samba) | TCP 445 | IPv4 |
+| Envio e leitura de correio | SMTP (Postfix) e IMAP (Dovecot) | TCP 25 e 143 | IPv4 |
+| Acesso a site externo | HTTPS | TCP 443 | IPv4 |
+| Administração | SSH/SCP | TCP 22 nas VMs | IPv4 |
 
-Somente o gateway mantém NIC NAT. O NAT temporário de servidor/cliente é removido após o bootstrap. SSH do hospedeiro usa `127.0.0.1:2222` para o gateway, seguido de `ProxyJump` para os convidados da LAN. A rede virtual não é conectada por bridge à rede física e o Ubuntu não recebe uma interface host-only. A automação comparou interfaces, endereços estáveis IPv4/IPv6, rotas IPv4 e link/conteúdo de `resolv.conf`; os hashes antes/depois são iguais em `evidencias/v1.0.0/rede-hospedeiro.json`.
+**DNS.** O BIND atende em `192.168.50.10` e mantém a zona `cardeal.local` e a zona reversa. Os registros A de `www`, `mail`, `files`, `ns` e `srv` apontam para o servidor. O nome `gw` aponta para `192.168.50.1`. O MX do domínio prioriza `mail.cardeal.local` com valor 10. Os registros PTR identificam gateway e servidor. Consultas externas são encaminhadas a `10.0.2.3`, o resolvedor do NAT do VirtualBox.
 
-## 4. Configuração dos serviços
+**Web.** O Apache escuta em `192.168.50.10:80`. O VirtualHost `www.cardeal.local` entrega a página estática e seu CSS a partir de `/var/www/cardeal`.
 
-### 4.1 DNS, DHCP e gateway
+**Arquivos.** O Samba publica `//files.cardeal.local/compartilhado` a partir de `/srv/samba/compartilhado`. Ana e Bruno se autenticam e têm leitura e escrita pelo grupo `funcionarios`. O modo `2770` mantém o grupo nos novos objetos do diretório e os arquivos usam `0660`. O compartilhamento exige assinatura SMB e recusa convidados.
 
-BIND mantém registros internos estáticos e encaminha consultas externas ao DNS do NAT VirtualBox (`10.0.2.3`). As zonas direta e reversa foram validadas com `named-checkconf` e `named-checkzone` na configuração da base. A resolução unicast de `.local` funciona nas aplicações: networkd/resolved dos convidados desativam mDNS/LLMNR e usam o domínio configurado.
+**Correio.** O Postfix aceita envios da LAN destinados a `ana@cardeal.local` e `bruno@cardeal.local`. Entrega cada mensagem na `Maildir` do destinatário, que a consulta pelo Dovecot com login próprio. As duas contas são usadas a partir da mesma VM cliente. A demonstração usa SMTP sem autenticação de remetente e IMAP autenticado, ambos sem TLS na LAN isolada para permitir a leitura da captura. A credencial IMAP capturada é fictícia e pública. As senhas SMB são independentes e privadas.
 
-Kea atende a interface LAN do gateway e distribui as opções verificadas no ACK DHCP. O gateway habilita encaminhamento IPv4 e usa nftables para permitir LAN → WAN, retorno de conexões e masquerade da sub-rede. Conexões novas WAN → LAN permanecem bloqueadas. Os templates ficam em `templates/networkd/`, `templates/dns/`, `templates/dhcp/` e `templates/gateway/`.
+## 4 Demonstração e testes realizados
 
-### 4.2 Página Web
+No Ubuntu, `./lab.sh iniciar` liga as três VMs e aguarda os serviços. `./lab.sh cliente` abre o terminal do cliente. Dentro dele, `./lab.sh testar` executa o aceite integrado. O mesmo comando na raiz do projeto, no Ubuntu, acrescenta verificações da topologia e dos serviços e registra as evidências. Os resultados abaixo foram aprovados nos testes registrados.
 
-Apache possui VirtualHost e ServerName explícitos para `www.cardeal.local`, com conteúdo HTML/CSS estático em `/var/www/cardeal`. Escuta no IP LAN, porta 80. O teste faz GET por nome, exige código 200, confere conteúdo Cardeal e baixa o CSS. O HTTP permite observar GET/Host na captura didática. A seleção por nome segue a [documentação de VirtualHosts do Apache](https://httpd.apache.org/docs/2.4/vhosts/name-based.html).
+| Teste no cliente | O que foi observado |
+|---|---|
+| `ip -4 addr`, `ip route`, `resolvectl status` | IP do pool, máscara, rota padrão e DNS previstos. |
+| `dig @192.168.50.10 www.cardeal.local A` | A resposta trouxe `192.168.50.10`. Também foram testados MX, PTR, DNS sobre TCP e resolução pelas aplicações. |
+| `curl -i http://www.cardeal.local/` | HTTP 200 e página Cardeal. O aceite confere também o CSS. |
+| `./lab.sh testar-intranet` | Ana enviou um arquivo por SMB e Bruno baixou os mesmos bytes, comprovados por SHA-256. Bruno gravou e Ana leu novamente. O servidor recusou senha inválida e acesso anônimo. |
+| `./lab.sh testar-email` | Entrega nos dois sentidos e leitura por IMAP, com conferência de UID, Message-ID, remetente, destinatário e corpo. Destinatário inexistente recebeu SMTP 550 e envio externo recebeu 554. |
+| `curl -I https://deb.debian.org/debian/` | HTTP 200 de um site externo, acessado pela única interface LAN do cliente através do gateway. |
 
-### 4.3 Arquivos compartilhados
+No Ubuntu, `./lab.sh testar-sem-wan` desconecta a WAN virtual e confirma os serviços da LAN e a perda da saída externa. `./lab.sh testar-falha` desliga o gateway. O cliente já configurado mantém acesso aos serviços locais e volta a acessar a internet após a recuperação. `./lab.sh testar-detector` para o Apache, exige reprovação da intranet e confirma a recuperação depois de restaurá-lo.
 
-Samba standalone publica `//files.cardeal.local/compartilhado`, caminho `/srv/samba/compartilhado`, com grupo `funcionarios` e autenticação de `ana` e `bruno`. As contas estão separadas da administração. O diretório usa modo `2770`; arquivos usam `0660`, com leitura/escrita do grupo. SMB2/SMB3 e assinatura são exigidos pela configuração, na porta TCP 445, sem NetBIOS. As máscaras e o controle de acesso seguem o [manual smb.conf](https://www.samba.org/samba/docs/current/man-html/smb.conf.5.html).
+O comando `./lab.sh testar-persistencia` comparou arquivos, mensagens, contas e permissões antes e depois de reiniciar e reaplicar as configurações. As comparações foram feitas antes de reenviar arquivos ou mensagens de teste. A reconstrução com `./lab.sh reconstruir` usou três novos discos derivados da imagem Debian base e a LAN isolada `cardeal-validacao`. Os serviços foram aprovados após provisionamento e reinício. As VMs originais voltaram ao funcionamento ao fim da validação.
 
-Ana envia um arquivo e Bruno baixa os mesmos bytes. O SHA-256 verificado é `69587c5d7772a6fdaf9c4bed465f3c18785e4e476c178c29764894df6241bb37`. Bruno também consegue gravar no arquivo criado por Ana. Senha incorreta retorna `NT_STATUS_LOGON_FAILURE`; acesso anônimo ao compartilhamento retorna `NT_STATUS_ACCESS_DENIED`.
+Os arquivos `teste-integrado.txt`, `persistencia.json`, `teste-sem-wan.txt`, `teste-falha-gateway.txt`, `detector.json` e `reconstrucao.json` ficam em `evidencias/v1.0.0/verificacao/`. O provisionamento e o reinício do ambiente reconstruído estão em `evidencias/v1.0.0/reconstrucao/`.
 
-### 4.4 Correio interno SMTP e IMAP
+Os validadores de BIND, Apache, Samba, Postfix, Dovecot e nftables aprovaram suas configurações. Os registros de recursos e pacotes identificam VirtualBox 7.2.6, Kea 2.6.3, BIND 9.20.30, Apache 2.4.69, Samba 4.22.11, Postfix 3.10.13 e Dovecot 2.4.1.
 
-Postfix recebe SMTP em `mail.cardeal.local:25`, com entrega local em `/home/ana/Maildir/` e `/home/bruno/Maildir/`. Dovecot lê as mesmas caixas em IMAP, porta 143. Os endereços são `ana@cardeal.local` e `bruno@cardeal.local`; o login IMAP usa apenas `ana` ou `bruno`.
+## 5 Capturas e análise no Wireshark
 
-Postfix restringe os destinatários a essas duas contas e usa `reject_unauth_destination`, sem liberação prévia de relay por redes confiáveis. O teste originado no cliente LAN recebe `550 5.1.1` para destinatário inexistente e `554 5.7.1` para destinatário externo. Os parâmetros nativos estão descritos no [manual Postfix](https://github.com/vdukhovni/postfix/blob/master/postfix/man/man5/postconf.5).
+Os quadros abaixo vêm das quatro capturas originais de `wireshark/`. O DHCP foi coletado na interface LAN do gateway durante o reinício do cliente. DNS, HTTP e correio foram coletados na interface LAN do cliente. A abertura dos quatro arquivos no Wireshark foi validada e as contagens foram conferidas no TShark. Uma segunda coleta está preservada separadamente em `evidencias/v1.0.0/verificacao/wireshark/`.
 
-Dovecot 2.4 usa `dovecot_config_version`, `dovecot_storage_version`, `mail_driver`, `mail_path` e seções nomeadas de passdb/userdb. O passwd-file associa autenticação de demonstração aos UID/GID e home das contas existentes, sem alterar suas senhas SMB ou liberar shell. A sintaxe foi revisada conforme a [migração oficial para 2.4](https://doc.dovecot.org/2.4.1/installation/upgrade/2.3-to-2.4.html) e validada com `doveconf -n`.
+### 5.1 DHCP — dhcp.pcapng (5 quadros)
 
-SMTP/IMAP sem TLS são usados nesta LAN isolada para a captura didática. As credenciais de e-mail são fictícias e públicas em `config/email-demo.json`; a autenticação aparece na captura. As senhas SMB permanecem distintas, aleatórias e privadas, fora da entrega. Não há envio para a internet nem dependência de domínio público, provedor de correio, banco SQL ou serviços pagos.
+| Quadro | Mensagem | IP de origem | IP de destino |
+|---|---|---|---|
+| 2 | Discover | 0.0.0.0 | 255.255.255.255 |
+| 3 | Offer | 192.168.50.1 | 192.168.50.100 |
+| 4 | Request | 0.0.0.0 | 255.255.255.255 |
+| 5 | ACK | 192.168.50.1 | 192.168.50.100 |
 
-## 5. Testes realizados e resultados
+O cliente procura um servidor por broadcast, recebe a oferta e solicita o endereço. O ACK confirma a concessão e as opções de rede. O quadro 1 registra o DHCP Release do desligamento anterior. Na troca, o cliente usa UDP 68 e o servidor UDP 67.
 
-O comando `./lab.sh testar` executa o verificador do cliente e retorna erro se qualquer função reprovar. O resumo por função apresenta REDE, INTRANET e EMAIL, seguido do aceite integrado. `postfix check`, `postconf -n`, `doveconf -n`, `apache2ctl configtest`, `testparm` e nftables foram validados no servidor.
+### 5.2 DNS — dns.pcapng (12 quadros)
 
-| Verificação | Resultado obtido |
-| --- | --- |
-| DHCP, máscara, rota, DNS/domínio | Aprovado; cliente recebeu os parâmetros previstos. |
-| DNS A/MX/PTR, UDP/TCP e getent | Aprovado; nomes resolvidos pelo cliente. |
-| HTTPS externo somente pelo gateway | Aprovado. |
-| HTTP 200 e página/CSS Cardeal | Aprovado. |
-| SMB Ana → Bruno, integridade e escrita do grupo | Aprovado; SHA-256 idêntico. |
-| Credencial SMB incorreta e acesso anônimo | Recusados, como esperado. |
-| SMTP Ana → Bruno e Bruno → Ana | Aceitos e entregues nas caixas corretas. |
-| Leitura IMAP nos dois sentidos | UID, Message-ID, remetente, destinatário e corpo conferidos. |
-| Destinatário inexistente / relay externo | SMTP 550 / 554, como esperado. |
-| Reinício e reaplicação | Dados SMB, mensagens Maildir, contas, UID/GID e modos preservados. |
-| LAN com WAN desconectada | DNS, Web, SMB e correio aprovados; saída externa indisponível. |
-| Gateway desligado e religado | LAN continuou funcional; internet falhou e depois retornou. |
-| Apache parado intencionalmente | Verificador retornou erro e INTRANET REPROVADO; após recuperação, aprovado. |
-| Reconstrução em três VMs novas | Todos os serviços e o reinício aprovados a partir da imagem base Debian. |
-| Rede do Ubuntu | Configuração preservada nas comparações. |
+No quadro 1, o cliente `192.168.50.100` consulta por UDP o registro A de `www.cardeal.local`. No quadro 2, o DNS `192.168.50.10` responde que o nome aponta para `192.168.50.10`. Os quadros 6 e 8 mostram a consulta e a resposta MX de `cardeal.local` sobre TCP.
 
-Os seguintes envios ocorreram durante a captura de e-mail, com IDs de fila confirmados pelo Postfix e UIDs lidos por IMAP:
+### 5.3 HTTP — http.pcapng (10 quadros)
 
-| Remetente | Destinatário | ID da fila SMTP | UID IMAP |
-| --- | --- | --- | --- |
-| `ana@cardeal.local` | `bruno@cardeal.local` | `0D3AC21101` | 13 |
-| `bruno@cardeal.local` | `ana@cardeal.local` | `2E50721101` | 12 |
+Os quadros 1, 2 e 3 mostram SYN, SYN/ACK e ACK entre o cliente e o servidor na porta TCP 80. No quadro 4, o cliente envia `GET /` com `Host: www.cardeal.local`. A URL solicitada é `http://www.cardeal.local/`. No quadro 6, o Apache responde com HTTP 200.
 
-As evidências ficam em `evidencias/v1.0.0/`: `teste-integrado.txt`, `teste-email.txt`, `mensagens-capturadas.json`, `validadores-servidor.txt`, `persistencia.json`, inventários, `teste-sem-wan.txt`, `teste-falha-gateway.txt`, `detector.json` e `reconstrucao.json`. Os logs completos estão em `logs/laboratorio/`.
+### 5.4 Correio — email.pcapng (172 quadros)
 
-## 6. Protocolos por camada
+O cliente `192.168.50.100` inicia a conexão TCP à porta 25 no quadro 1. O primeiro texto SMTP é a saudação 220 enviada pelo servidor `192.168.50.10` no quadro 4. Os quadros 6, 9, 11 e 13 mostram EHLO, MAIL FROM, RCPT TO e DATA. A resposta SMTP 250 confirma o enfileiramento. O Postfix entrega localmente, e outra conexão à porta 143 permite ao destinatário ler a mensagem por IMAP. O FETCH está no quadro 60.
 
-| Serviço | Aplicação | Transporte | Rede | Enlace |
-| --- | --- | --- | --- | --- |
-| Endereçamento | DHCP | UDP servidor 67 / cliente 68 | IPv4 | Ethernet |
-| Nomes | DNS | UDP e TCP 53 | IPv4 | Ethernet |
-| Página interna | HTTP/1.1 | TCP 80 | IPv4 | Ethernet |
-| Arquivos | SMB2/SMB3 | TCP 445 | IPv4 | Ethernet |
-| Envio de correio | SMTP | TCP 25 | IPv4 | Ethernet |
-| Leitura de correio | IMAP | TCP 143 | IPv4 | Ethernet |
-| Destino externo | HTTPS | TCP 443 | IPv4 | Ethernet virtual / conexão do hospedeiro |
-| Administração | SSH/SCP | TCP 22, redirecionamento local 2222 | IPv4 | Ethernet virtual |
-| Diagnóstico | ping (ferramenta) | — | IPv4 / ICMP | Ethernet |
-
-ARP resolve endereços de enlace na LAN; ICMP atua na camada de rede e não utiliza portas TCP/UDP. NAT traduz endereços no gateway e no VirtualBox; não é um protocolo de aplicação. Para receber uma configuração IP, por exemplo, o cliente usa DHCP sobre UDP e IPv4, conforme solicitado no enunciado.
-
-## 7. Capturas e respostas às perguntas do enunciado
-
-### 7.1 DHCP: comunicação, mensagens e IPs
-
-Arquivo: `wireshark/dhcp.pcapng`. A coleta na LAN do gateway acompanhou o reinício do cliente e contém o ciclo DORA:
-
-| Quadro | IP de origem | IP de destino | Mensagem |
-| --- | --- | --- | --- |
-| 2 | `0.0.0.0` | `255.255.255.255` | Discover |
-| 3 | `192.168.50.1` | `192.168.50.100` | Offer |
-| 4 | `0.0.0.0` | `255.255.255.255` | Request |
-| 5 | `192.168.50.1` | `192.168.50.100` | ACK |
-
-O Discover parte de um cliente sem IPv4 configurado e é enviado em broadcast. O ACK confirma o lease e as opções de máscara, gateway, DNS e domínio; o detalhamento está em `evidencias/v1.0.0/dhcp-ack.txt`. Quadros adicionais, como Release, são preservados na captura.
-
-### 7.2 DNS: nome consultado e servidor respondente
-
-Arquivo: `wireshark/dns.pcapng`. No quadro **1**, `192.168.50.100` consultou **`www.cardeal.local`**. No quadro **2**, o servidor **`192.168.50.10`** respondeu ao cliente. A captura também inclui consulta MX sobre TCP. Campos reais em `evidencias/v1.0.0/analise-dns.txt`.
-
-### 7.3 HTTP: estabelecimento TCP, GET e URL
-
-Arquivo: `wireshark/http.pcapng`. O cliente iniciou o fluxo TCP com SYN no quadro **1**; o servidor respondeu SYN/ACK em **2**; o ACK **3** concluiu o handshake. O quadro **4** contém `GET /` e `Host: www.cardeal.local`; o servidor respondeu HTTP 200 no quadro **6**.
-
-A URL completa reconstruída do esquema HTTP, campo Host e caminho é **`http://www.cardeal.local/`**. Campos em `evidencias/v1.0.0/analise-http.txt`.
-
-### 7.4 E-mail: iniciador e comunicação dos protocolos
-
-Arquivo: `wireshark/email.pcapng`. **O cliente `192.168.50.100` iniciou a conexão TCP SMTP**, com SYN no quadro **1**. O servidor `192.168.50.10` enviou o banner SMTP 220 no quadro **4**. O primeiro texto de aplicação é esse banner do servidor; a abertura da conexão TCP foi iniciativa do cliente.
-
-O cliente executou EHLO no quadro **6**, MAIL FROM em **9**, RCPT TO em **11** e DATA em **13**. O servidor confirmou o enfileiramento com resposta 250. A mesma captura contém a autenticação, pesquisa e leitura IMAP; o FETCH está identificado no quadro **60**. O teste confere a mensagem lida, e não apenas a aceitação SMTP. Campos e resumo em `evidencias/v1.0.0/analise-email.txt` e `email.json`.
-
-Filtros de exibição úteis no Wireshark: `dhcp`, `dns`, `http`, `smtp`, `imap` e `tcp.flags.syn == 1`. As capturas foram feitas nos convidados; os fluxos cliente–servidor são coletados no cliente porque não atravessam o gateway. As quatro foram abertas no Wireshark real com plataforma gráfica offscreen, e a quantidade de quadros lida foi comparada ao TShark; registro em `evidencias/v1.0.0/verificacao-wireshark.txt`.
-
-## 8. Persistência, falhas e reconstrução
-
-O teste de persistência inventaria arquivos SMB e as mensagens reais em Maildir/cur e Maildir/new, comparando SHA-256, tamanho, UID/GID e modos antes de repetir qualquer transferência ou envio. Índices/cache do Dovecot e renomeações legítimas de flags são tratados como metadados operacionais; o conteúdo das mensagens é preservado. Após o teste de reinício, um novo inventário serve de base à reaplicação, pois o aceite intermediário envia mensagens novas. Os inventários de cada par são iguais.
-
-O teste sem WAN desconecta apenas o primeiro cabo virtual do gateway, executa as funções internas e restaura esse cabo. O teste sem gateway desliga apenas a VM gateway, confirma os serviços LAN e a indisponibilidade externa, depois a religa. O teste do detector para Apache temporariamente e exige um resultado negativo verdadeiro, seguido de recuperação. As rotinas usam restauração em `finally` para recuperar o laboratório após o teste.
-
-`./lab.sh reconstruir` validou `cardeal-validacao-gw`, `cardeal-validacao-srv`, `cardeal-validacao-cli` a partir do disco Debian base não provisionado, usando LAN separada `cardeal-validacao` e portas SSH 2232–2234. As VMs originais ficaram desligadas durante essa validação para limitar a RAM e foram novamente disponibilizadas depois. Nenhum disco de convidado já configurado foi reutilizado como base. Instalação, serviços, topologia final e aceite após reinício passaram nas três VMs novas; os registros completos ficam em `evidencias/v1.0.0/reconstrucao/`.
-
-A instalação do sistema operacional usa imagem oficial e NoCloud. A preparação administrativa do hospedeiro, caso necessária em outra máquina, segue o README e requer privilégios para instalar o VirtualBox e suas dependências. Backups privados ficam em `backups/`, fora da entrega e do Git.
-
-## 9. Decisões e dificuldades resolvidas
-
-1. **Memória disponível:** três Debian sem desktop e aplicações agrupadas no servidor mantêm a execução dentro dos recursos medidos. A reconstrução usa as mesmas dimensões, sem manter seis VMs ligadas ao mesmo tempo.
-2. **Isolamento:** rede interna e NAT somente no gateway permitem estudar DHCP e roteamento preservando a conexão do Ubuntu. Não há publicação Web/SMB/SMTP/IMAP na interface física.
-3. **Dovecot 2.4:** a sintaxe atual foi aplicada explicitamente e o passwd-file usa hashes de demonstração, UID/GID e home corretos; a conta Unix continua sem shell interativo.
-4. **Identificador de mensagem no swaks:** a primeira tentativa anexou `Message-ID` além do campo automático `Message-Id`. O teste detectou a divergência. A configuração passou a substituir o cabeçalho com a grafia usada pelo swaks e exige exatamente um Message-ID, confirmado por IMAP.
-5. **Capturas e AppArmor:** a análise usa cópias temporárias permitidas pelo perfil do TShark, preservando a política do sistema. Campos IMAP são tratados como texto conforme a versão instalada, e flags TCP como booleanos.
-6. **Prontidão e acesso SSH:** a automação aguarda serviços funcionais após boot e usa configuração SSH relativa para lidar com os espaços no caminho do projeto.
-7. **Reaplicação e dados:** diretórios de dados não são apagados, contas não são duplicadas e pacotes já instalados não exigem novos downloads. A comparação de dados ocorre antes dos testes que geram novos arquivos/mensagens.
-
-## 10. Versões instaladas
-
-| Máquina | Pacote | Versão registrada |
-| --- | --- | --- |
-| gateway | `kea-dhcp4-server` | `2.6.3-1+deb13u1` |
-| gateway | `nftables` | `1.1.3-1` |
-| gateway | `wireshark-common` | `4.4.19-0+deb13u1` |
-| servidor | `apache2` | `2.4.69-1~deb13u1` |
-| servidor | `bind9` | `1:9.20.30-1~deb13u1` |
-| servidor | `dovecot-core` | `1:2.4.1+dfsg1-6+deb13u7` |
-| servidor | `dovecot-imapd` | `1:2.4.1+dfsg1-6+deb13u7` |
-| servidor | `nftables` | `1.1.3-1` |
-| servidor | `openssl` | `3.5.7-1~deb13u3` |
-| servidor | `postfix` | `3.10.13-0+deb13u1` |
-| servidor | `samba` | `2:4.22.11+dfsg-0+deb13u1` |
-| servidor | `samba-common-bin` | `2:4.22.11+dfsg-0+deb13u1` |
-| cliente | `bind9-dnsutils` | `1:9.20.30-1~deb13u1` |
-| cliente | `curl` | `8.14.1-2+deb13u7` |
-| cliente | `smbclient` | `2:4.22.11+dfsg-0+deb13u1` |
-| cliente | `swaks` | `20240103.0-2` |
-| cliente | `wireshark-common` | `4.4.19-0+deb13u1` |
-
-Kernel, memória, swap, discos, NICs e amostra do hospedeiro constam nos inventários de recursos e `vmstat-host.txt`. Os resultados demonstram a execução acadêmica atual; a quantidade configurada de leases não representa teste de carga de 101 clientes.
-
-## 11. Operação, scripts e arquivos entregues
-
-No Ubuntu, na raiz do projeto:
+Para reproduzir, rode `./lab.sh capturar` no Ubuntu. O cliente é reiniciado durante o DHCP. O comando grava novas capturas nos caminhos canônicos, por isso os quadros podem mudar. Para visualizar os arquivos já gravados, copie-os para `/tmp` e abra-os no Wireshark:
 
 ```bash
-./lab.sh iniciar
-./lab.sh cliente
-# No terminal do cliente: ./lab.sh testar ; exit
-./lab.sh testar
-./lab.sh capturar
-./lab.sh analisar
-./lab.sh testar-persistencia
-./lab.sh testar-sem-wan
-./lab.sh testar-falha
-./lab.sh testar-detector
+CAPTURAS=$(mktemp -d /tmp/cardeal-wireshark.XXXXXX)
+cp wireshark/*.pcapng "$CAPTURAS/"
+wireshark -r "$CAPTURAS/dhcp.pcapng"
 ```
 
-Para criar a base em uma máquina preparada, usar `./lab.sh preparar`; para aplicar a versão atual nas VMs existentes, `./lab.sh atualizar`. A reconstrução de validação foi feita com `./lab.sh reconstruir`.
+Os filtros são `dhcp`, `dns`, `tcp.port == 80` e `smtp || imap`. Em **Analyze → Follow → TCP Stream** é possível acompanhar a conversa TCP selecionada. O PDF inclui os quatro arquivos originais como anexos extraíveis. A topologia aparece na Figura 1 e também acompanha o PDF em SVG.
 
-Os scripts estão em `src/host/`, `src/gateway/`, `src/servidor/`, `src/cliente/` e `src/testes/`; os templates ficam em `templates/`. A reprodução do documento usa `python3 src/host/compilar-relatorio.py`, `python3 src/host/gerar-relatorio.py` e `python3 src/host/empacotar.py`. Pandoc gera HTML autocontido; o Firefox gera PDF em perfil temporário exclusivo. O Git contém Markdown, diagramas, quatro pcapng, configurações, testes e evidências. HTML/PDF e o pacote são exportações locais ignoradas pelo Git; o PDF de especificação não é incluído no pacote.
+## 6 Decisões, dificuldades e entrega dos scripts
 
-O pacote é `entrega/cardeal-v1.0.0.tar.gz`; seus hashes e os dos principais artefatos ficam em `entrega/SHA256SUMS`. Credenciais privadas, discos, seeds e metadados locais não entram no pacote. O correio fictício público é incluído para permitir a demonstração dos protocolos conforme o enunciado.
+A separação em gateway, servidor e cliente permite observar a distribuição de IPs, o roteamento e as aplicações a partir de outra máquina. Reunir os serviços no servidor e usar Debian sem interface gráfica reduz o consumo de memória. As três VMs têm 1 GiB de swap cada. O VirtualBox fornece a LAN virtual e a saída NAT. A solução usa ferramentas de execução local e dispensa serviços pagos.
 
-**Resultado final:** requisitos funcionais, capturas, explicações, falhas, persistência e reconstrução aprovados nas execuções registradas. A publicação pode ser conferida no histórico Git; gerar o relatório não executa commit ou push.
+| Dificuldade encontrada | Solução aplicada |
+|---|---|
+| O caminho do projeto contém espaços e o SSH usa salto. | A automação usa um caminho relativo para a configuração SSH e executa a partir da raiz do projeto. |
+| O SSH ficava disponível antes de o DNS responder. | A inicialização aguarda os serviços e uma consulta DNS funcional antes do aceite. |
+| O AppArmor restringia a leitura de capturas na pasta do projeto. | O TShark analisa cópias em diretório temporário, preservando a política do Ubuntu. |
+| Dovecot 2.4 usa formato de configuração diferente. | Os modelos usam a sintaxe da versão instalada, validada com `doveconf -n`. |
+| O primeiro envio de teste criou dois cabeçalhos Message-ID. | O Swaks passou a substituir o cabeçalho automático. O teste confere um único ID e o conteúdo lido por IMAP. |
+| Era preciso verificar dados após reaplicação e reinício. | Inventários com SHA-256, UID, GID e modos foram comparados antes das novas transferências. |
+
+O preparo administrativo do Ubuntu usa `src/host/preparar-ambiente.sh` nos modos `--plan`, `--install` e `--check`. O modo de instalação requer privilégios administrativos. Depois, `./lab.sh preparar` verifica o SHA-512 da imagem oficial Debian, cria os discos e inicializa as VMs com NoCloud. `./lab.sh atualizar` reaplica os serviços nas VMs existentes. As dependências estão em `requirements.txt` e nos manifestos `config/packages/`.
+
+| Fonte entregue | Responsabilidade |
+|---|---|
+| `lab.sh`, `src/host/lab.py` e `src/host/validacao.py` | Orquestrar VMs, executar configurações por SSH e coordenar testes, capturas e reconstrução. |
+| `src/gateway/configurar-rede.sh` | Configurar interfaces, DHCP, encaminhamento e NAT. |
+| `src/servidor/configurar-{rede,intranet,email}.sh` | Configurar IP fixo, DNS, Apache, Samba, Postfix e Dovecot. |
+| `src/cliente/configurar-{rede,intranet,email}.sh` | Configurar DHCP, ferramentas de acesso e credenciais de teste. |
+| `src/common/`, `src/testes/`, `config/` e `templates/` | Funções compartilhadas, testes, parâmetros e modelos dos serviços. |
+
+O anexo `scripts-cardeal.zip` atende ao item 4 do enunciado. As seções 3 e 4 cobrem o item 1, e a seção 5 cobre o item 2. O documento reúne o relatório do item 3.
+
+Repositório do projeto — [https://github.com/GabrielGalski/Redes](https://github.com/GabrielGalski/Redes)

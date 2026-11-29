@@ -2,14 +2,13 @@
 
 Planejamento baseado no enunciado acadêmico `Trabalho Infraestrutura.pdf`, mantido apenas como arquivo local.
 
-- [Relatório da infraestrutura](logs/relatorio/relatorio.md): requisitos, topologia, serviços, protocolos e resultados.
-- [Aceite funcional](evidencias/v1.0.0/STATUS.md): comprovações de rede, aplicações, persistência e reconstrução.
+- [Fonte do relatório final](logs/relatorio/relatorio.md) com a topologia, os serviços, os protocolos e os resultados. O PDF local fica em `docs/relatorio.pdf`.
 - [Requisitos de sistema](requirements.txt): ferramentas e pacotes agrupados por hospedeiro e VM, incluindo os componentes da instalação base.
 - [Configuração de exemplo](config/lab.env.example): parâmetros de rede, recursos e acesso administrativo previstos.
 
-Versão **1.0.0**: DHCP, DNS, gateway/NAT, intranet Web, SMB autenticado e correio interno SMTP/IMAP. O [aceite funcional](evidencias/v1.0.0/STATUS.md) apresenta as comprovações e o [relatório](logs/relatorio/relatorio.md) reúne a infraestrutura e as respostas ao enunciado.
+Versão **1.0.0** com DHCP, DNS, gateway/NAT, intranet Web, SMB autenticado e correio interno SMTP/IMAP.
 
-A [verificação completa de 20/11/2026](evidencias/v1.0.0/verificacao/STATUS.md) confirma operação, preservação de dados, recuperação de falhas e reconstrução.
+O [teste integrado de 20/11/2026](evidencias/v1.0.0/verificacao/teste-integrado.txt) registra a aprovação dos serviços. O relatório reúne a demonstração, os testes complementares e as respostas ao enunciado.
 
 A proposta usa **VirtualBox + três VMs Debian 13 sem interface gráfica**, executadas no Ubuntu 26.04 LTS atual. O conjunto atende ao laboratório local sem serviços pagos, assinatura, cartão de crédito ou cotas de SaaS. A RAM das VMs precisa ser validada com os serviços em execução.
 
@@ -215,15 +214,14 @@ Depois de gerar as evidências e aprovar o aceite, os documentos e o pacote pode
 
 ```bash
 python3 src/host/verificar-capturas.py
-python3 src/host/compilar-relatorio.py
 python3 src/host/gerar-relatorio.py
 python3 src/host/empacotar.py
 sha256sum -c entrega/SHA256SUMS
 ```
 
-O compilador exige os resultados reais de persistência, falhas e reconstrução. Pandoc gera HTML autocontido e Firefox gera PDF usando um perfil temporário separado. O pacote `entrega/cardeal-v1.0.0.tar.gz` reúne os scripts, templates, evidências, topologia, quatro capturas e o relatório em Markdown/HTML/PDF. O Firefox precisa estar disponível; `poppler-utils` fornece as ferramentas de conferência do PDF.
+O gerador usa Pandoc e Firefox para exportar o Markdown e `pdfattach`, do pacote `poppler-utils`, para incluir as quatro capturas, a topologia em SVG e os scripts. O pacote `entrega/cardeal-v1.0.0.tar.gz` inclui também os arquivos originais, as evidências e o relatório em Markdown e PDF.
 
-O Git contém os fontes, configurações públicas, manifestos das dependências e evidências do aceite. Os pacotes são obtidos pelos instaladores; dependências instaladas, imagens/discos de VM, credenciais privadas, PDFs, HTML exportado e `entrega/` permanecem locais e ignorados. O pacote local não inclui o PDF de especificação.
+O Git contém os fontes, configurações públicas, manifestos das dependências e evidências do aceite. Os instaladores obtêm as dependências. Discos de VM, credenciais privadas, PDFs e `entrega/` permanecem locais e ignorados. Apenas o PDF do relatório entra no pacote local.
 
 ## Abrir as capturas para apresentação
 

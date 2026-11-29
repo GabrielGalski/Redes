@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parents[2]
 version = (ROOT/'VERSION').read_text().strip()
 output = ROOT/'entrega'
 output.mkdir(exist_ok=True)
-required = [ROOT/'logs/relatorio'/name for name in ('relatorio.md','relatorio.html','relatorio.pdf')]
+required = [ROOT/'logs/relatorio/relatorio.md', ROOT/'docs/relatorio.pdf']
 required += [ROOT/'wireshark'/f'{name}.pcapng' for name in ('dhcp','dns','http','email')]
 for path in required:
     if not path.is_file():
@@ -18,7 +18,7 @@ manifest = {str(path.relative_to(ROOT)): hashlib.sha256(path.read_bytes()).hexdi
 (ROOT/'evidencias'/('v'+version)/'manifesto-entrega.json').write_text(json.dumps(manifest, indent=2)+'\n')
 paths = ('README.md','VERSION','requirements.txt','lab.sh',
     'config/lab.env.example','config/debian-image.json','config/email-demo.json','config/packages',
-    'src','templates','topologia','wireshark','evidencias','logs')
+    'src','templates','topologia','wireshark','evidencias','logs','docs/relatorio.pdf')
 archive_path = output/f'cardeal-v{version}.tar.gz'
 def allowed(info):
     parts = Path(info.name).parts
